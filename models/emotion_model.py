@@ -1,6 +1,11 @@
-"""Emotion detection using Hugging Face with local fallback."""
+"""
+Emotion detection using Hugging Face with local fallback.
+Includes model preloading to reduce first-message delay.
+"""
 
 import logging
+import time
+
 from importlib import import_module
 
 logger = logging.getLogger(__name__)
@@ -9,6 +14,7 @@ MODEL_NAME = "j-hartmann/emotion-english-distilroberta-base"
 
 _pipeline = None
 _load_failed = False
+
 
 LABEL_MAP = {
     "anger": "anger",
@@ -22,7 +28,7 @@ LABEL_MAP = {
 
 
 def _load_pipeline():
-    """Lazy-load Hugging Face emotion model."""
+    """Load and initialize emotion model only once."""
 
     global _pipeline, _load_failed
 
@@ -33,9 +39,12 @@ def _load_pipeline():
         return None
 
     try:
-        pipeline = import_module("transformers").pipeline
+
+        start = time.time()
 
         logger.info("Loading emotion model: %s", MODEL_NAME)
+
+        pipeline = import_module("transformers").pipeline
 
         _pipeline = pipeline(
             "text-classification",
@@ -44,16 +53,56 @@ def _load_pipeline():
             device=-1,
         )
 
-        logger.info("Emotion model loaded successfully.")
+        # Warm-up prediction
+        _pipeline("This is a warm-up message.")
+
+        logger.info(
+            "Emotion model loaded and warmed up in %.2f seconds",
+            time.time() - start
+        )
 
         return _pipeline
 
     except Exception as exc:
-        logger.warning("Could not load HF model: %s", exc)
+
+        logger.exception(
+            "Could not load HF model: %s",
+            exc
+        )
 
         _load_failed = True
 
         return None
+
+
+def load_emotion_model():
+    """
+    Preload emotion model during application startup.
+
+    This prevents the first chatbot message from waiting
+    for the Hugging Face model to load.
+    """
+
+    logger.info("Preloading emotion detection model...")
+
+    start = time.time()
+
+    pipe = _load_pipeline()
+
+    if pipe is not None:
+
+        logger.info(
+            "Emotion model preload completed in %.2f seconds",
+            time.time() - start
+        )
+
+    else:
+
+        logger.warning(
+            "Emotion model unavailable. Using local fallback."
+        )
+
+    return pipe
 
 
 def _huggingface_emotion(text):
@@ -65,6 +114,7 @@ def _huggingface_emotion(text):
         return _fallback_emotion(text)
 
     try:
+
         results = pipe(text[:512])[0]
 
         if not results:
@@ -76,7 +126,10 @@ def _huggingface_emotion(text):
 
             raw_label = item["label"].lower()
 
-            mapped = LABEL_MAP.get(raw_label, "neutral")
+            mapped = LABEL_MAP.get(
+                raw_label,
+                "neutral"
+            )
 
             all_scores[mapped] = max(
                 all_scores.get(mapped, 0),
@@ -90,7 +143,10 @@ def _huggingface_emotion(text):
 
         return {
             "emotion": best_emotion,
-            "score": round(all_scores[best_emotion], 3),
+            "score": round(
+                all_scores[best_emotion],
+                3
+            ),
             "all_scores": {
                 key: round(value, 3)
                 for key, value in all_scores.items()
@@ -108,21 +164,28 @@ def _huggingface_emotion(text):
 
 
 def predict_emotion(text):
-    """
-    Predict emotion using Hugging Face.
+    """Return emotion prediction with performance logging."""
 
-    Gemini is intentionally not called here.
-    """
+    start = time.time()
 
     if not text or not text.strip():
 
         return {
             "emotion": "neutral",
             "score": 0.5,
-            "all_scores": {},
+            "all_scores": {}
         }
 
-    return _huggingface_emotion(text)
+    result = _huggingface_emotion(text)
+
+    elapsed = time.time() - start
+
+    logger.info(
+        "Emotion detection time: %.2f seconds",
+        elapsed
+    )
+
+    return result
 
 
 def _fallback_emotion(text):
